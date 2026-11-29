@@ -34,7 +34,7 @@ func main() {
 	if err := seed(ctx, pool); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Seeded 1 company, 12 customers, 168 paid invoices, 15 open invoices, 10 bills and 5 uncertain receipts.")
+	fmt.Println("Seeded 1 company, 12 customers, 168 paid invoices, 15 open invoices, 7 bill schedules (11 occurrences in 13 weeks) and 5 uncertain receipts.")
 	fmt.Println("Opening balance date: 2026-11-30.")
 }
 
@@ -112,18 +112,21 @@ func seed(ctx context.Context, pool *pgxpool.Pool) error {
 			}
 		}
 		bills := []struct {
-			description string
-			amount      money.Pence
-			days        int
+			description        string
+			amount             money.Pence
+			days, repeatMonths int
 		}{
-			{"December workshop rent", 330_000, 1}, {"Electricity", 94_000, 4}, {"VAT payment", 1_850_000, 7},
-			{"Workshop materials", 686_000, 14}, {"December payroll", 2_140_000, 24},
-			{"January workshop rent", 330_000, 32}, {"Equipment lease", 142_000, 40}, {"January payroll", 2_140_000, 60},
-			{"Business insurance", 197_000, 67}, {"February payroll", 2_140_000, 88},
+			{"Workshop rent", 330_000, 1, 1},
+			{"Electricity", 94_000, 4, 0},
+			{"VAT payment", 1_850_000, 7, 3},
+			{"Workshop materials", 686_000, 14, 0},
+			{"Payroll", 2_140_000, 24, 1},
+			{"Equipment lease", 142_000, 40, 0},
+			{"Business insurance", 197_000, 67, 0},
 		}
 		for i, b := range bills {
 			if err := r.CreateBill(ctx, tenant, demoID(4000+i), store.Bill{
-				CompanyID: company, Description: b.description, AmountPence: b.amount, Currency: money.GBP, DueOn: asOf.AddDate(0, 0, b.days),
+				CompanyID: company, Description: b.description, AmountPence: b.amount, Currency: money.GBP, DueOn: asOf.AddDate(0, 0, b.days), RepeatMonths: b.repeatMonths,
 			}); err != nil {
 				return err
 			}

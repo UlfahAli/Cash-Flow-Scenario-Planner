@@ -13,9 +13,10 @@
 
 ## Status
 
-Milestone 1 complete. The Go module, server health check, money arithmetic,
+Milestones 1 and 2 complete. The Go module, server health check, money arithmetic,
 PostgreSQL migrations, tenant-scoped CRUD, TTL cleanup, and deterministic
-synthetic demo seed are implemented.
+synthetic demo seed are implemented. The deterministic 13-week forecast engine,
+tenant-scoped input loader, and recurring bill schedules are implemented.
 
 ## Local development
 
