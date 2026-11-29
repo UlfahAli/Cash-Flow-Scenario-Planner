@@ -1,0 +1,63 @@
++ go version
+go version go1.22.12 linux/amd64
++ gofmt -w cmd internal
+++ gofmt -l cmd internal
++ test -z ''
++ go vet ./...
++ pg=216
++ trap 'kill -TERM "$pg"; wait "$pg"' EXIT
++ python3 -
++ /tmp/cash-pg/bin/postgres -D /tmp/cash-pg/data -h 127.0.0.1 -p 55432 -c unix_socket_directories=
++ go test -race ./...
+?   	cashflow/cmd/migrate	[no test files]
+?   	cashflow/cmd/seed	[no test files]
+?   	cashflow/cmd/server	[no test files]
+ok  	cashflow/internal/money	(cached)
+ok  	cashflow/internal/store	1.142s
++ go test -race -count=1 -v ./internal/store
+=== RUN   TestPostgresIntegration
+=== RUN   TestPostgresIntegration/migrations_up_down_and_up_again
+2026/11/29 17:04:19 OK   00001_foundation.sql (13.24ms)
+2026/11/29 17:04:19 goose: successfully migrated database to version: 1
+2026/11/29 17:04:19 OK   00001_foundation.sql (7.75ms)
+2026/11/29 17:04:19 OK   00001_foundation.sql (11.85ms)
+2026/11/29 17:04:19 goose: successfully migrated database to version: 1
+=== RUN   TestPostgresIntegration/tenant_isolation
+=== RUN   TestPostgresIntegration/expiration_and_cascade
+--- PASS: TestPostgresIntegration (0.11s)
+    --- PASS: TestPostgresIntegration/migrations_up_down_and_up_again (0.08s)
+    --- PASS: TestPostgresIntegration/tenant_isolation (0.01s)
+    --- PASS: TestPostgresIntegration/expiration_and_cascade (0.00s)
+PASS
+ok  	cashflow/internal/store	1.120s
++ make migrate
+go run ./cmd/migrate up
+2026/11/29 17:04:20 goose: no migrations to run. current version: 1
++ make seed
+go run ./cmd/seed
+Seeded 1 company, 12 customers, 168 paid invoices, 15 open invoices, 10 bills and 5 uncertain receipts.
+Opening balance date: 2026-11-30.
+++ go run /tmp/cash-seed-audit.go
++ before='balance=4250000 pence on 2026-11-30; customers=12 paid=168 open=15 bills=10 uncertain=5 sparse=3; fingerprint=2e9cc769ea44ac1a9c39e8cf85066d05'
++ make seed
+go run ./cmd/seed
+Seeded 1 company, 12 customers, 168 paid invoices, 15 open invoices, 10 bills and 5 uncertain receipts.
+Opening balance date: 2026-11-30.
+++ go run /tmp/cash-seed-audit.go
++ after='balance=4250000 pence on 2026-11-30; customers=12 paid=168 open=15 bills=10 uncertain=5 sparse=3; fingerprint=2e9cc769ea44ac1a9c39e8cf85066d05'
++ test 'balance=4250000 pence on 2026-11-30; customers=12 paid=168 open=15 bills=10 uncertain=5 sparse=3; fingerprint=2e9cc769ea44ac1a9c39e8cf85066d05' = 'balance=4250000 pence on 2026-11-30; customers=12 paid=168 open=15 bills=10 uncertain=5 sparse=3; fingerprint=2e9cc769ea44ac1a9c39e8cf85066d05'
++ go build -buildvcs=false -o /tmp/cash-server ./cmd/server
++ server=1323
++ trap 'kill -TERM "$server" 2>/dev/null || true; kill -TERM "$pg"; wait "$pg"' EXIT
++ curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:58080/healthz
++ HTTP_ADDR=127.0.0.1:58080
++ /tmp/cash-server
+ok
++ kill -TERM 1323
++ wait 1323
++ trap 'kill -TERM "$pg"; wait "$pg"' EXIT
++ make migrate ACTION=down
+go run ./cmd/migrate down
+2026/11/29 17:04:23 OK   00001_foundation.sql (6.98ms)
++ kill -TERM 216
++ wait 216
