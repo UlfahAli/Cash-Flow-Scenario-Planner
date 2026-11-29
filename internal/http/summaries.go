@@ -16,8 +16,8 @@ import (
 )
 
 type summaryPanel struct {
-	Text, Reason, RunKey string
-	Generated            bool
+	Text, Reason, RunKey, CSRF string
+	Generated                  bool
 }
 
 const (
@@ -54,12 +54,15 @@ func (a *app) prepareSummary(ctx context.Context, tenant, company store.ID, in f
 	if comparison != nil {
 		facts.AddComparison(*comparison, def, customerNames)
 	}
-	panel := summaryPanel{Text: llm.Standard(facts), Reason: summaryUnavailable}
+	token, _ := ctx.Value(csrfKey{}).(string)
+	panel := summaryPanel{Text: llm.Standard(facts), Reason: summaryUnavailable, CSRF: token}
 	if !a.narrator.Config.Enabled {
 		panel.Reason = summaryDisabled
+		a.metrics.narrative("fallback", 0)
 		return panel
 	}
 	if a.narrator.Provider == nil || err != nil || failedLookup {
+		a.metrics.narrative("fallback", 0)
 		return panel
 	}
 	payload, err := json.Marshal(facts)
@@ -131,6 +134,14 @@ func (a *app) summary(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store
 	case store.NarrativeClaimed:
 		id, _ := ctx.Value(requestIDKey{}).(string)
 		result := a.narrator.Generate(ctx, id, tenant.String(), run.Facts, reservation)
+		kind := "fallback"
+		switch result.State {
+		case "generated":
+			kind = "success"
+		case "invalid":
+			kind = "rejected_by_validator"
+		}
+		a.metrics.narrative(kind, result.CostPence)
 		// Reconcile reservations even when the browser disconnects or the
 		// generation deadline expires. No upstream call uses this context.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -142,8 +153,10 @@ func (a *app) summary(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store
 		}
 	case store.NarrativeRateLimited:
 		panel.Reason = summaryRate
+		a.metrics.narrative("fallback", 0)
 	case store.NarrativeDailyLimit:
 		panel.Reason = summaryDaily
+		a.metrics.narrative("cap_reached", 0)
 	default:
 		if latest, err := a.store.GetNarrativeRun(ctx, tenant, runKey); err == nil {
 			useRun(latest)

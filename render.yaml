@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: cash-flow-scenario-planner
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /healthz
+    preDeployCommand: /app/migrate up
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cash-flow-scenario-postgres
+          property: connectionString
+      - key: APP_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: LLM_ENABLED
+        value: 'false'
+databases:
+  - name: cash-flow-scenario-postgres
+    plan: basic-256mb
+    region: frankfurt
+    postgresMajorVersion: '17'
+    ipAllowList: []

@@ -62,6 +62,23 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// Read a signed browser token through the same public page a user visits.
+func addCSRF(handler stdhttp.Handler, r *stdhttp.Request, session *stdhttp.Cookie) {
+	form := httptest.NewRequest("GET", "/", nil)
+	if session != nil {
+		form.AddCookie(session)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, form)
+	for _, cookie := range w.Result().Cookies() {
+		if strings.HasSuffix(cookie.Name, "cashflow_csrf") {
+			r.AddCookie(cookie)
+			r.Header.Set("X-CSRF-Token", cookie.Value)
+			return
+		}
+	}
+}
+
 func TestDemoHandlers(t *testing.T) {
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("LLM_ENABLED", "false")
@@ -82,6 +99,9 @@ func TestDemoHandlers(t *testing.T) {
 		}
 		if cookie != nil {
 			r.AddCookie(cookie)
+		}
+		if method == "POST" {
+			addCSRF(handler, r, cookie)
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -108,7 +128,7 @@ func TestDemoHandlers(t *testing.T) {
 		return c, tenant
 	}
 
-	t.Run("landing and health", func(t *testing.T) {
+	t.Run("synthetic landing and public health", func(t *testing.T) {
 		w := request("GET", "/", nil, nil, false)
 		require.Equal(t, 200, w.Code)
 		require.Contains(t, w.Body.String(), "Demo: synthetic data only")
@@ -127,7 +147,7 @@ func TestDemoHandlers(t *testing.T) {
 	cookieB, tenantB := enter()
 	require.NotEqual(t, tenantA, tenantB)
 	var scenarioPath string
-	t.Run("dashboard and tuned demo", func(t *testing.T) {
+	t.Run("LLM disabled dashboard and tuned demo", func(t *testing.T) {
 		w := request("GET", "/dashboard", cookieA, nil, false)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), "data-cash")
@@ -168,7 +188,7 @@ func TestDemoHandlers(t *testing.T) {
 		require.NotEmpty(t, scenarioPath)
 	})
 
-	t.Run("invalid scenarios and tenant isolation", func(t *testing.T) {
+	t.Run("tenant cannot read another tenant scenario", func(t *testing.T) {
 		require.NotEmpty(t, scenarioPath)
 		w := request("POST", "/scenarios", cookieB, url.Values{"type": {"delay_bill"}, "bill": {demo.ID(4000).String()}, "days": {"61"}}, true)
 		require.Equal(t, 422, w.Code, w.Body.String())
@@ -215,6 +235,7 @@ func TestDemoHandlers(t *testing.T) {
 			r := httptest.NewRequest("POST", "/receipts", &body)
 			r.Header.Set("Content-Type", writer.FormDataContentType())
 			r.AddCookie(cookieA)
+			addCSRF(handler, r, cookieA)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 			return w

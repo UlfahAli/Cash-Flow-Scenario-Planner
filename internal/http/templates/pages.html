@@ -24,7 +24,8 @@
 <main class="landing">
 <h1>Demo: synthetic data only</h1>
 <p>Explore a 13-week forecast and compare changes to when customers pay, what you owe, and how much revenue you collect.</p>
-<form action="/demo" method="post"><button>Enter demo</button></form>
+{{if .Limited}}<p class="warning" role="alert">The demo has reached its signup limit. Please try again later.</p>{{end}}
+<form action="/demo" method="post"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button>Enter demo</button></form>
 </main>{{template "end" .}}{{end}}
 
 {{define "cash-chart"}}<div class="chart">
@@ -52,6 +53,7 @@
 <main>
 <h1>Compare scenarios</h1>
 <form class="card scenario-form" action="/scenarios" method="post" hx-post="/scenarios" hx-target="#scenario-panel" hx-swap="outerHTML">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
 <label>Scenario type<select name="type" data-scenario-type>
 <option value="customer_late">Customer pays N days late</option>
 <option value="lose_customer">Lose customer</option>
@@ -88,7 +90,7 @@
 <section class="card">
 <h2>Saved scenarios</h2>
 {{if .Saved}}<ul class="saved">{{range .Saved}}<li><a href="/scenarios/{{.ID}}" hx-get="/scenarios/{{.ID}}" hx-target="#scenario-panel" hx-swap="outerHTML">{{.Name}}</a>
-<form action="/scenarios/{{.ID}}/delete" method="post"><button class="secondary">Delete</button></form></li>{{end}}</ul>
+<form action="/scenarios/{{.ID}}/delete" method="post"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><button class="secondary">Delete</button></form></li>{{end}}</ul>
 {{else}}<p>No saved scenarios yet.</p>{{end}}
 </section>
 </div>{{end}}
@@ -100,6 +102,7 @@
 <p>Use synthetic data only. Upload a UTF-8 CSV with at most 1,000 receipts and a maximum size of 256 KB.</p>
 <p class="csv-header"><code>receipt_id,date,amount_pence,currency,counterparty_guess,confidence</code></p>
 <form method="post" action="/receipts" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
 <label>Receipt CSV<input type="file" name="receipts" accept=".csv,text/csv" required></label>
 <button>Import receipts</button>
 </form>
@@ -111,7 +114,7 @@
 
 {{define "summary"}}<section class="card">
 <h2>Summary</h2>
-<div aria-live="polite" {{if .RunKey}}hx-post="/summaries/{{.RunKey}}" hx-trigger="load" hx-swap="innerHTML"{{end}}>{{template "summary-body" .}}</div>
+<div aria-live="polite" {{if .RunKey}}hx-post="/summaries/{{.RunKey}}" hx-trigger="load" hx-swap="innerHTML" hx-headers='{"X-CSRF-Token":"{{.CSRF}}"}'{{end}}>{{template "summary-body" .}}</div>
 </section>{{end}}
 
 {{define "summary-body"}}
