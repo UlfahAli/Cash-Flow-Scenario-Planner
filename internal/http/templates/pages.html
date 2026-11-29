@@ -44,6 +44,7 @@
 <div class="chart compact"><canvas data-receipts="{{.Data}}" aria-label="Weighted uncertain receipts by week" role="img"></canvas></div>
 <p>Total weighted <strong>{{gbp .Result.Uncertain.TotalWeighted}}</strong> · Total unweighted <strong>{{gbp .Result.Uncertain.TotalUnweighted}}</strong></p>
 </section>
+{{template "summary" .Summary}}
 <section class="card"><h2>Forecast assumptions</h2><ul>{{range .Result.Assumptions}}<li>{{.}}</li>{{end}}</ul></section>
 </main>{{template "end" .}}{{end}}
 
@@ -81,6 +82,7 @@
 <table><thead><tr><th scope="col">Week</th><th scope="col">P10</th><th scope="col">P50</th><th scope="col">P90</th></tr></thead>
 <tbody>{{range $i, $week := .Baseline.Result.Weeks}}{{with index $.Result.Differences $i}}<tr><th scope="row">{{$week.Number}}</th><td>{{gbp .P10}}</td><td>{{gbp .P50}}</td><td>{{gbp .P90}}</td></tr>{{end}}{{end}}</tbody></table>
 </section>
+{{template "summary" .Summary}}
 </section>
 {{end}}
 <section class="card">
@@ -106,3 +108,14 @@
 {{if .Rows}}<ul>{{range .Rows}}<li>Row {{.Row}} · {{.Message}}</li>{{end}}</ul>{{end}}
 </section>
 </main>{{template "end" .}}{{end}}
+
+{{define "summary"}}<section class="card">
+<h2>Summary</h2>
+<div aria-live="polite" {{if .RunKey}}hx-post="/summaries/{{.RunKey}}" hx-trigger="load" hx-swap="innerHTML"{{end}}>{{template "summary-body" .}}</div>
+</section>{{end}}
+
+{{define "summary-body"}}
+{{if .Generated}}<p class="success">Generated summary, numbers and customer names verified</p>
+{{else}}<p><strong>Standard summary (AI summary unavailable)</strong></p><p>{{.Reason}}</p>{{end}}
+<p>{{.Text}}</p>
+{{end}}

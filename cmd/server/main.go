@@ -42,7 +42,7 @@ func run() error {
 		return err
 	}
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 12 * time.Second, WriteTimeout: 15 * time.Second}
+		ReadTimeout: 12 * time.Second, WriteTimeout: 65 * time.Second}
 
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
