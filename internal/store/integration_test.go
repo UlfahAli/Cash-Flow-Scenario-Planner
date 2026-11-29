@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"cashflow/internal/forecast"
 	"cashflow/internal/money"
 	"cashflow/internal/store"
 	"github.com/jackc/pgx/v5"
@@ -62,7 +63,7 @@ func TestPostgresIntegration(t *testing.T) {
 	const migrations = "../../migrations"
 	if !t.Run("migrations up down and up again", func(t *testing.T) {
 		require.NoError(t, goose.UpContext(ctx, db, migrations))
-		require.NoError(t, goose.DownContext(ctx, db, migrations))
+		require.NoError(t, goose.DownToContext(ctx, db, migrations, 0))
 		var remaining int
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables
    WHERE table_schema=$1 AND table_name IN ('tenants','companies','customers','invoices','bills','receipts','scenarios','forecast_runs')`, schema).Scan(&remaining))
@@ -104,6 +105,40 @@ func TestPostgresIntegration(t *testing.T) {
 		assertIsolation(t, ctx, tenantA, tenantB, receipt, receiptValue, r.GetReceipt, r.ListReceipts, r.UpdateReceipt, r.DeleteReceipt)
 		assertIsolation(t, ctx, tenantA, tenantB, scenario, scenarioValue, r.GetScenario, r.ListScenarios, r.UpdateScenario, r.DeleteScenario)
 		require.Error(t, r.CreateCustomer(ctx, tenantA, customer, customerValue), "cross-tenant foreign key")
+	})
+
+	t.Run("forecast input", func(t *testing.T) {
+		_, err := r.LoadForecastInput(ctx, tenantA, company, forecast.Config{})
+		require.ErrorIs(t, err, store.ErrNotFound)
+		for _, tenant := range []store.ID{tenantA, tenantB} {
+			otherCompany, otherCustomer := randomID(t), randomID(t)
+			require.NoError(t, r.CreateCompany(ctx, tenant, otherCompany, store.Company{
+				Name: "Other synthetic company", OpeningBalanceOn: day, Currency: money.GBP,
+			}))
+			require.NoError(t, r.CreateCustomer(ctx, tenant, otherCustomer, store.Customer{
+				CompanyID: otherCompany, Name: "Other synthetic customer",
+			}))
+			require.NoError(t, r.CreateInvoice(ctx, tenant, randomID(t), store.Invoice{
+				CustomerID: otherCustomer, Reference: "OTHER", AmountPence: 999, Currency: money.GBP, IssuedOn: day, DueOn: day,
+			}))
+		}
+		paid := invoiceValue
+		paid.Reference = "HIST"
+		paid.IssuedOn = day.AddDate(0, 0, -14)
+		paid.PaidOn = &day
+		require.NoError(t, r.CreateInvoice(ctx, tenantB, randomID(t), paid))
+		billValue.RepeatMonths = 1
+		billValue.DueOn = day.AddDate(0, -1, 0)
+		require.NoError(t, r.UpdateBill(ctx, tenantB, bill, billValue))
+		config := forecast.Config{Seed: 42}
+		input, err := r.LoadForecastInput(ctx, tenantB, company, config)
+		require.NoError(t, err)
+		require.Equal(t, config, input.Config)
+		require.True(t, day.Equal(input.AsOf))
+		require.Equal(t, map[string][]int{customer.String(): {14}}, input.PaymentHistory)
+		require.Equal(t, []forecast.Invoice{{CustomerID: customer.String(), IssuedOn: day, DueOn: day, Amount: 105}}, input.OpenInvoices)
+		require.Equal(t, []forecast.Bill{{DueOn: billValue.DueOn, Amount: 210, RepeatMonths: 1}}, input.Bills)
+		require.Equal(t, []forecast.Receipt{{ExpectedOn: day, Amount: 305, Confidence: "0.55"}}, input.UncertainReceipts)
 	})
 
 	t.Run("expiration and cascade", func(t *testing.T) {
