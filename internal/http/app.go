@@ -1,0 +1,283 @@
+// Package http serves the synthetic cash-flow planner.
+package http
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	stdhttp "net/http"
+	"strings"
+	"time"
+
+	"cashflow/internal/demo"
+	"cashflow/internal/forecast"
+	"cashflow/internal/forecast/scenario"
+	"cashflow/internal/money"
+	"cashflow/internal/store"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+//go:embed templates/*.html static/*
+var content embed.FS
+
+const sessionName = "cashflow_demo"
+const demoLifetime = 24 * time.Hour
+
+type app struct {
+	pool       *pgxpool.Pool
+	store      *store.Repository
+	logger     *slog.Logger
+	templates  *template.Template
+	sessionKey [32]byte
+}
+
+type requestIDKey struct{}
+
+func New(pool *pgxpool.Pool, logger *slog.Logger) (stdhttp.Handler, error) {
+	a := &app{pool: pool, store: store.New(pool), logger: logger}
+	if _, err := rand.Read(a.sessionKey[:]); err != nil {
+		return nil, err
+	}
+	t, err := template.New("").Funcs(template.FuncMap{
+		"gbp": func(p money.Pence) string {
+			value, _ := (money.Amount{Pence: p, Currency: money.GBP}).Format()
+			return value
+		},
+		"date": func(t time.Time) string { return t.Format(time.DateOnly) },
+	}).ParseFS(content, "templates/*.html")
+	if err != nil {
+		return nil, err
+	}
+	a.templates = t
+	static, err := fs.Sub(content, "static")
+	if err != nil {
+		return nil, err
+	}
+
+	mux := stdhttp.NewServeMux()
+	mux.Handle("GET /static/", stdhttp.StripPrefix("/static/", stdhttp.FileServerFS(static)))
+	mux.HandleFunc("GET /{$}", a.landing)
+	mux.HandleFunc("GET /healthz", a.health)
+	mux.HandleFunc("POST /demo", a.enterDemo)
+	mux.HandleFunc("GET /dashboard", a.withTenant(a.dashboard))
+	mux.HandleFunc("GET /scenarios", a.withTenant(a.scenarios))
+	mux.HandleFunc("POST /scenarios", a.withTenant(a.createScenario))
+	mux.HandleFunc("GET /scenarios/{id}", a.withTenant(a.readScenario))
+	mux.HandleFunc("POST /scenarios/{id}/run", a.withTenant(a.runScenario))
+	mux.HandleFunc("POST /scenarios/{id}/delete", a.withTenant(a.deleteScenario))
+	mux.HandleFunc("GET /receipts", a.withTenant(a.receipts))
+	mux.HandleFunc("POST /receipts", a.withTenant(a.upload))
+	return a.middleware(mux), nil
+}
+
+type response struct {
+	stdhttp.ResponseWriter
+	status int
+}
+
+func (w *response) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *response) Write(p []byte) (int, error) {
+	w.WriteHeader(stdhttp.StatusOK)
+	return w.ResponseWriter.Write(p)
+}
+
+func (a *app) middleware(next *stdhttp.ServeMux) stdhttp.Handler {
+	return stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		id, err := newID()
+		if err != nil {
+			stdhttp.Error(w, "Request unavailable", 500)
+			return
+		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		ctx = context.WithValue(ctx, requestIDKey{}, id.String())
+		w.Header().Set("X-Request-ID", id.String())
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+
+		r = r.WithContext(ctx)
+		res := &response{ResponseWriter: w}
+		_, pattern := next.Handler(r)
+		site := r.Header.Get("Sec-Fetch-Site")
+		if r.Method == stdhttp.MethodPost && (site == "cross-site" || site == "same-site") {
+			stdhttp.Error(res, "Cross-origin requests are forbidden", stdhttp.StatusForbidden)
+		} else {
+			next.ServeHTTP(res, r)
+		}
+		a.logger.Info("http request", "request_id", id.String(), "method", r.Method,
+			"route", pattern, "status", res.status, "duration", time.Since(start))
+	})
+}
+
+func newID() (store.ID, error) {
+	var id store.ID
+	if _, err := rand.Read(id.Bytes[:]); err != nil {
+		return id, err
+	}
+	id.Bytes[6] = id.Bytes[6]&0x0f | 0x40
+	id.Bytes[8] = id.Bytes[8]&0x3f | 0x80
+	id.Valid = true
+	return id, nil
+}
+
+func (a *app) sign(tenant string) []byte {
+	mac := hmac.New(sha256.New, a.sessionKey[:])
+	mac.Write([]byte(tenant))
+	return mac.Sum(nil)
+}
+
+type tenantHandler func(stdhttp.ResponseWriter, *stdhttp.Request, store.ID)
+
+func (a *app) withTenant(next tenantHandler) stdhttp.HandlerFunc {
+	return func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		cookie, err := r.Cookie(sessionName)
+		if err != nil {
+			stdhttp.Redirect(w, r, "/", 303)
+			return
+		}
+		value, signature, _ := strings.Cut(cookie.Value, ".")
+		proof, err := hex.DecodeString(signature)
+		var tenant store.ID
+		if err != nil || !hmac.Equal(proof, a.sign(value)) || tenant.Scan(value) != nil || !tenant.Valid {
+			stdhttp.Redirect(w, r, "/", 303)
+			return
+		}
+		record, err := a.store.GetTenant(r.Context(), tenant)
+		if errors.Is(err, store.ErrNotFound) {
+			stdhttp.Redirect(w, r, "/", 303)
+			return
+		}
+		if err != nil {
+			a.failure(w, r, err)
+			return
+		}
+		if record.ExpiresAt == nil {
+			stdhttp.Redirect(w, r, "/", 303)
+			return
+		}
+		now := time.Now()
+		if !record.ExpiresAt.After(now) {
+			if _, err := a.store.CleanupExpiredTenants(r.Context(), tenant, now); err != nil {
+				a.failure(w, r, err)
+				return
+			}
+			stdhttp.Redirect(w, r, "/", 303)
+			return
+		}
+		next(w, r, tenant)
+	}
+}
+
+func (a *app) landing(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	a.render(w, r, 200, "landing", nil)
+}
+
+func (a *app) enterDemo(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	tenant, err := newID()
+	if err != nil {
+		a.failure(w, r, err)
+		return
+	}
+	expiry := time.Now().Add(demoLifetime)
+	if err = demo.Seed(r.Context(), a.pool, tenant, &expiry); err != nil {
+		a.failure(w, r, err)
+		return
+	}
+	value := tenant.String()
+	stdhttp.SetCookie(w, &stdhttp.Cookie{Name: sessionName, Value: value + "." + hex.EncodeToString(a.sign(value)),
+		Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: stdhttp.SameSiteLaxMode, Expires: expiry, MaxAge: int(demoLifetime / time.Second)})
+	stdhttp.Redirect(w, r, "/dashboard", 303)
+}
+
+func (a *app) health(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := a.pool.Ping(ctx); err != nil {
+		stdhttp.Error(w, "database unavailable", 503)
+		return
+	}
+	fmt.Fprintln(w, "ok")
+}
+
+func (a *app) failure(w stdhttp.ResponseWriter, r *stdhttp.Request, err error) {
+	// Log error types rather than raw database diagnostics, which may contain input.
+	a.logger.Error("request failed", "request_id", r.Context().Value(requestIDKey{}), "error_type", fmt.Sprintf("%T", err))
+	code := 500
+	if errors.Is(err, context.DeadlineExceeded) {
+		code = 504
+	}
+	stdhttp.Error(w, stdhttp.StatusText(code), code)
+}
+
+func (a *app) render(w stdhttp.ResponseWriter, r *stdhttp.Request, code int, name string, data any) {
+	var buffer bytes.Buffer
+	if err := a.templates.ExecuteTemplate(&buffer, name, data); err != nil {
+		a.failure(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = buffer.WriteTo(w)
+}
+
+func (a *app) input(ctx context.Context, tenant, company store.ID) (forecast.Input, error) {
+	return a.store.LoadForecastInput(ctx, tenant, company, forecast.Config{Seed: demo.ForecastSeed})
+}
+
+type chart struct {
+	Result forecast.Result
+	Data   string
+}
+
+func newChart(result forecast.Result) chart {
+	type point struct {
+		Week                     int
+		P10, P50, P90, Uncertain money.Pence
+	}
+	var points [forecast.Weeks]point
+	for i, w := range result.Weeks {
+		points[i] = point{w.Number, w.P10, w.P50, w.P90, result.Uncertain.Weekly[i]}
+	}
+	data, _ := json.Marshal(points)
+	return chart{result, string(data)}
+}
+
+func (a *app) dashboard(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.ID) {
+	in, err := a.input(r.Context(), tenant, demo.ID(2))
+	if err != nil {
+		a.failure(w, r, err)
+		return
+	}
+	result, err := forecast.Simulate(in)
+	if err != nil {
+		a.failure(w, r, err)
+		return
+	}
+	a.render(w, r, 200, "dashboard", newChart(result))
+}
+
+type scenarioResult struct {
+	Title              string
+	Baseline, Scenario chart
+	Differences        [forecast.Weeks]scenario.Difference
+	Lowest             money.Pence
+}

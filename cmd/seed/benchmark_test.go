@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"cashflow/internal/demo"
 	"cashflow/internal/forecast"
 	"cashflow/internal/store"
 
@@ -46,8 +47,8 @@ func BenchmarkSimulate(b *testing.B) {
 	defer db.Close()
 	require.NoError(b, goose.SetDialect("postgres"))
 	require.NoError(b, goose.UpContext(ctx, db, "../../migrations"))
-	require.NoError(b, seed(ctx, pool))
-	input, err := store.New(pool).LoadForecastInput(ctx, demoID(1), demoID(2), forecast.Config{Seed: 42})
+	require.NoError(b, demo.Seed(ctx, pool, demo.ID(1), nil))
+	input, err := store.New(pool).LoadForecastInput(ctx, demo.ID(1), demo.ID(2), forecast.Config{Seed: demo.ForecastSeed})
 	require.NoError(b, err)
 	require.Len(b, input.PaymentHistory, 12)
 	require.Len(b, input.OpenInvoices, 15)

@@ -87,7 +87,7 @@ func TestPercentileOrdering(t *testing.T) {
 			}
 		}
 		for range rng.IntN(15) {
-			input.Bills = append(input.Bills, Bill{date(rng.IntN(110)), money.Pence(rng.IntN(2500)), 0})
+			input.Bills = append(input.Bills, Bill{DueOn: date(rng.IntN(110)), Amount: money.Pence(rng.IntN(2500))})
 		}
 		result, err := Simulate(input)
 		require.NoError(t, err)
@@ -107,10 +107,10 @@ func TestDeterministicBalances(t *testing.T) {
 	}{
 		{"known payment dates", Input{OpeningBalance: 100,
 			OpenInvoices:   []Invoice{{"A", date(-7), date(20), 80}, {"B", date(0), date(10), 30}, {"B", date(84), date(91), 999}},
-			Bills:          []Bill{{date(0), 120, 0}, {date(90), 10, 0}, {date(91), 999, 0}},
+			Bills:          []Bill{{DueOn: date(0), Amount: 120}, {DueOn: date(90), Amount: 10}, {DueOn: date(91), Amount: 999}},
 			PaymentHistory: map[string][]int{"A": {7}, "B": {7}}},
 			[]money.Pence{60, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 90, 80}, nil},
-		{"bills only", Input{OpeningBalance: 20, Bills: []Bill{{date(7), 40, 0}}}, []money.Pence{20, -20}, &NegativeWeek{2, 20}},
+		{"bills only", Input{OpeningBalance: 20, Bills: []Bill{{DueOn: date(7), Amount: 40}}}, []money.Pence{20, -20}, &NegativeWeek{2, 20}},
 		{"invoices only without history", Input{OpenInvoices: []Invoice{{"A", date(0), date(7), 50}}}, []money.Pence{0, 50}, nil},
 		{"negative opening", Input{OpeningBalance: -40}, []money.Pence{-40}, &NegativeWeek{1, 40}},
 		{"empty", Input{}, []money.Pence{0}, nil},
@@ -160,7 +160,7 @@ func TestShrinkage(t *testing.T) {
 		for i := range others {
 			others[i] = 14
 		}
-		outcomes := paymentOutcomes(own, slices.Concat(own, others), 5, 0, 30)
+		outcomes := paymentOutcomes(own, slices.Concat(own, others), 5, 0, 30, 0)
 		require.Len(t, outcomes, 2)
 		require.Equal(t, 0, outcomes[0].week)
 		require.InDelta(t, tc.ownMass, outcomes[0].cumulative, 1e-12)
@@ -199,8 +199,8 @@ func TestRecurringBills(t *testing.T) {
 	asOf := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
 	result, err := Simulate(Input{AsOf: asOf, OpeningBalance: 100,
 		Bills: []Bill{
-			{asOf.AddDate(0, -1, 0), 10, 1},
-			{asOf, 20, 3},
+			{DueOn: asOf.AddDate(0, -1, 0), Amount: 10, RepeatMonths: 1},
+			{DueOn: asOf, Amount: 20, RepeatMonths: 3},
 		},
 	})
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestPenceOverflow(t *testing.T) {
 		input Input
 	}{
 		{"closing balance", Input{OpeningBalance: math.MaxInt64, OpenInvoices: []Invoice{{"A", date(0), date(0), 1}}}},
-		{"weekly bills", Input{Bills: []Bill{{date(0), math.MaxInt64, 0}, {date(1), 1, 0}}}},
+		{"weekly bills", Input{Bills: []Bill{{DueOn: date(0), Amount: math.MaxInt64}, {DueOn: date(1), Amount: 1}}}},
 		{"weekly invoices", Input{OpenInvoices: []Invoice{{"A", date(0), date(0), math.MaxInt64}, {"A", date(0), date(0), 1}}}},
 		{"shortfall", Input{OpeningBalance: math.MinInt64}},
 		{"uncertain totals", Input{UncertainReceipts: []Receipt{{date(0), math.MaxInt64, "0"}, {date(7), 1, "0"}}}},

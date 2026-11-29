@@ -13,10 +13,12 @@
 
 ## Status
 
-Milestones 1 and 2 complete. The Go module, server health check, money arithmetic,
+Milestones 1 through 3 complete. The Go module, server health check, money arithmetic,
 PostgreSQL migrations, tenant-scoped CRUD, TTL cleanup, and deterministic
 synthetic demo seed are implemented. The deterministic 13-week forecast engine,
 tenant-scoped input loader, and recurring bill schedules are implemented.
+The web demo supports scenario comparison, saved scenarios, and atomic CSV
+imports of synthetic uncertain receipts.
 
 ## Local development
 
@@ -27,5 +29,6 @@ and fail explicitly when the database is unavailable.
 
 - `make migrate` applies the schema. `make migrate ACTION=down` reverts the latest migration.
 - `make seed` transactionally replaces the reserved demo tenant and its records. The opening balance and fixture dates use 30 November 2026 as the reference date.
-- `go run ./cmd/server` serves `GET /healthz` on `127.0.0.1:8080` by default. Set `HTTP_ADDR` to override the bind address.
+- `go run ./cmd/server` serves the demo at `http://127.0.0.1:8080/` and the database probe at `/healthz`. Set `HTTP_ADDR` to override the bind address.
+- Open the demo and select **Enter demo** to provision a fresh tenant.
 - `make lint` runs go vet. `make test` runs the race-enabled suite.

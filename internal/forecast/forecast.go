@@ -40,7 +40,10 @@ type Input struct {
 	UncertainReceipts []Receipt
 	// PaymentHistory maps customer IDs to observed days from issue to payment.
 	PaymentHistory map[string][]int
-	Config         Config
+	CustomerIDs    []string
+	// CustomerDelayDays shifts the modeled payment date after conditioning.
+	CustomerDelayDays map[string]int
+	Config            Config
 }
 
 type Invoice struct {
@@ -54,6 +57,7 @@ type Bill struct {
 	Amount money.Pence
 	// RepeatMonths is zero for a one-off, one for monthly, and three for quarterly.
 	RepeatMonths int
+	ID           string
 }
 
 type Receipt struct {
@@ -114,7 +118,7 @@ func Simulate(in Input) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("uncertain receipts: %w", err)
 	}
-	invoices, customers, err := prepareInvoices(asOf, in.OpenInvoices, in.PaymentHistory, k)
+	invoices, customers, err := prepareInvoices(asOf, in.OpenInvoices, in.PaymentHistory, in.CustomerDelayDays, k)
 	if err != nil {
 		return Result{}, err
 	}

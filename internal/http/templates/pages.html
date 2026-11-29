@@ -1,0 +1,108 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>
+<title>{{.}} | Cash-Flow Scenario Planner</title>
+<link rel="stylesheet" href="/static/app.css">
+<script defer src="/static/htmx.min.js"></script>
+<script defer src="/static/chart.umd.min.js"></script>
+<script defer src="/static/app.js"></script>
+</head>
+<body>
+<header><a href="/">Cash-Flow Scenario Planner</a></header>
+{{end}}
+{{define "nav"}}<nav aria-label="Demo navigation">
+<a href="/dashboard">Dashboard</a>
+<a href="/scenarios">Scenarios</a>
+<a href="/receipts">Receipts</a>
+</nav>{{end}}
+{{define "end"}}</body></html>{{end}}
+
+{{define "landing"}}{{template "head" "Demo"}}
+<main class="landing">
+<h1>Demo: synthetic data only</h1>
+<p>Explore a 13-week forecast and compare changes to when customers pay, what you owe, and how much revenue you collect.</p>
+<form action="/demo" method="post"><button>Enter demo</button></form>
+</main>{{template "end" .}}{{end}}
+
+{{define "cash-chart"}}<div class="chart">
+<canvas data-cash="{{.Data}}" aria-label="P10, P50 and P90 weekly closing balances" role="img"></canvas>
+</div>
+{{if .Result.FirstNegativeWeek}}<p class="warning"><strong>First negative P10 week:</strong> Week {{.Result.FirstNegativeWeek.Week}} · Shortfall {{gbp .Result.FirstNegativeWeek.Shortfall}}</p>
+{{else}}<p>P10 stays at or above zero across all 13 weeks.</p>{{end}}{{end}}
+
+{{define "dashboard"}}{{template "head" "Dashboard"}}{{template "nav" .}}
+<main>
+<h1>13-week cash forecast</h1>
+<p>From {{date (index .Result.Weeks 0).StartsOn}} · {{.Result.Iterations}} simulations</p>
+<section class="card"><h2>Weekly closing balance</h2>{{template "cash-chart" .}}</section>
+<section class="card">
+<h2>Uncertain receipts, weighted</h2>
+<p>This series is separate from the P10, P50 and P90 lines.</p>
+<div class="chart compact"><canvas data-receipts="{{.Data}}" aria-label="Weighted uncertain receipts by week" role="img"></canvas></div>
+<p>Total weighted <strong>{{gbp .Result.Uncertain.TotalWeighted}}</strong> · Total unweighted <strong>{{gbp .Result.Uncertain.TotalUnweighted}}</strong></p>
+</section>
+<section class="card"><h2>Forecast assumptions</h2><ul>{{range .Result.Assumptions}}<li>{{.}}</li>{{end}}</ul></section>
+</main>{{template "end" .}}{{end}}
+
+{{define "scenarios"}}{{template "head" "Scenarios"}}{{template "nav" .}}
+<main>
+<h1>Compare scenarios</h1>
+<form class="card scenario-form" action="/scenarios" method="post" hx-post="/scenarios" hx-target="#scenario-panel" hx-swap="outerHTML">
+<label>Scenario type<select name="type" data-scenario-type>
+<option value="customer_late">Customer pays N days late</option>
+<option value="lose_customer">Lose customer</option>
+<option value="delay_bill">Delay supplier bill</option>
+<option value="revenue_drop">Revenue drops N%</option>
+</select></label>
+<label data-types="customer_late lose_customer">Customer<select name="customer"><option value="">Select a customer</option>{{range .Customers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+<label data-types="delay_bill">Supplier bill<select name="bill"><option value="">Select a bill</option>{{range .Bills}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
+<label data-types="customer_late delay_bill">Days<input name="days" type="number" min="1" max="90" value="30"></label>
+<label data-types="revenue_drop">Revenue drop (%)<input name="percent" type="number" min="1" max="90" value="10"></label>
+<button>Run and save scenario</button>
+</form>
+{{template "scenario-panel" .}}
+</main>{{template "end" .}}{{end}}
+
+{{define "scenario-panel"}}<div id="scenario-panel" aria-live="polite">
+{{if .Error}}<p class="warning" role="alert">{{.Error}}</p>{{end}}
+{{with .Result}}
+<section>
+<h2>{{.Title}}</h2>
+<div class="comparison">
+<article class="card"><h3>Baseline</h3>{{template "cash-chart" .Baseline}}</article>
+<article class="card"><h3>Scenario</h3>{{template "cash-chart" .Scenario}}</article>
+</div>
+<section class="card">
+<h3>Change from baseline</h3>
+<p>Change in lowest P10 balance <strong>{{gbp .Lowest}}</strong></p>
+<table><thead><tr><th scope="col">Week</th><th scope="col">P10</th><th scope="col">P50</th><th scope="col">P90</th></tr></thead>
+<tbody>{{range $i, $week := .Baseline.Result.Weeks}}{{with index $.Result.Differences $i}}<tr><th scope="row">{{$week.Number}}</th><td>{{gbp .P10}}</td><td>{{gbp .P50}}</td><td>{{gbp .P90}}</td></tr>{{end}}{{end}}</tbody></table>
+</section>
+</section>
+{{end}}
+<section class="card">
+<h2>Saved scenarios</h2>
+{{if .Saved}}<ul class="saved">{{range .Saved}}<li><a href="/scenarios/{{.ID}}" hx-get="/scenarios/{{.ID}}" hx-target="#scenario-panel" hx-swap="outerHTML">{{.Name}}</a>
+<form action="/scenarios/{{.ID}}/delete" method="post"><button class="secondary">Delete</button></form></li>{{end}}</ul>
+{{else}}<p>No saved scenarios yet.</p>{{end}}
+</section>
+</div>{{end}}
+
+{{define "receipts"}}{{template "head" "Receipts"}}{{template "nav" .}}
+<main>
+<h1>Import uncertain receipts</h1>
+<section class="card">
+<p>Use synthetic data only. Upload a UTF-8 CSV with at most 1,000 receipts and a maximum size of 256 KB.</p>
+<p class="csv-header"><code>receipt_id,date,amount_pence,currency,counterparty_guess,confidence</code></p>
+<form method="post" action="/receipts" enctype="multipart/form-data">
+<label>Receipt CSV<input type="file" name="receipts" accept=".csv,text/csv" required></label>
+<button>Import receipts</button>
+</form>
+{{if .Count}}<p class="success" role="status">Imported {{.Count}} uncertain receipt(s).</p>{{end}}
+{{if .Error}}<p class="warning" role="alert">{{.Error}}</p>{{end}}
+{{if .Rows}}<ul>{{range .Rows}}<li>Row {{.Row}} · {{.Message}}</li>{{end}}</ul>{{end}}
+</section>
+</main>{{template "end" .}}{{end}}
