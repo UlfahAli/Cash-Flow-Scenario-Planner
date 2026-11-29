@@ -129,7 +129,7 @@ func NewHTTPProvider(c Config, client *http.Client) (*HTTPProvider, error) {
 	}
 	ip := net.ParseIP(u.Hostname())
 	local := u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
-	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+	if u.Scheme != "https" && (u.Scheme != "http" || !local) {
 		return nil, errors.New("LLM_BASE_URL requires HTTPS or loopback HTTP")
 	}
 	if client == nil {

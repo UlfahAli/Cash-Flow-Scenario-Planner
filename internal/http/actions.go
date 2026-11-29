@@ -7,6 +7,7 @@ import (
 	"io"
 	stdhttp "net/http"
 	"strconv"
+	"time"
 
 	"cashflow/internal/demo"
 	"cashflow/internal/forecast/scenario"
@@ -21,6 +22,7 @@ type scenarioPage struct {
 	Saved            []savedScenario
 	Result           *scenarioResult
 	Error            string
+	CSRF             string
 }
 
 func (a *app) scenarios(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.ID) {
@@ -43,7 +45,7 @@ func (a *app) scenarioPage(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant 
 		a.failure(w, r, err)
 		return
 	}
-	data := scenarioPage{Result: result, Error: message}
+	data := scenarioPage{Result: result, Error: message, CSRF: csrfValue(r)}
 	for _, customer := range customers {
 		if customer.CompanyID == demo.ID(2) {
 			data.Customers = append(data.Customers, choice{customer.ID.String(), customer.Name})
@@ -67,7 +69,7 @@ func (a *app) scenarioResponse(w stdhttp.ResponseWriter, r *stdhttp.Request, ten
 			a.failure(w, r, err)
 			return
 		}
-		data := scenarioPage{Result: result, Error: message}
+		data := scenarioPage{Result: result, Error: message, CSRF: csrfValue(r)}
 		for _, item := range saved {
 			data.Saved = append(data.Saved, savedScenario{item.ID.String(), item.Name})
 		}
@@ -83,7 +85,9 @@ func (a *app) compare(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant, comp
 		a.failure(w, r, err)
 		return nil
 	}
+	start := time.Now()
 	comparison, err := scenario.Compare(in, def)
+	a.metrics.forecastRun(start)
 	var invalid *scenario.ValidationError
 	if errors.As(err, &invalid) {
 		a.scenarioResponse(w, r, tenant, 422, nil, invalid.Error())
@@ -101,7 +105,6 @@ func (a *app) compare(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant, comp
 }
 
 func (a *app) createScenario(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.ID) {
-	r.Body = stdhttp.MaxBytesReader(w, r.Body, 8192)
 	if err := r.ParseForm(); err != nil {
 		a.scenarioResponse(w, r, tenant, 422, nil, "Invalid scenario form")
 		return
@@ -139,7 +142,7 @@ func (a *app) createScenario(w stdhttp.ResponseWriter, r *stdhttp.Request, tenan
 		return
 	}
 	if r.Header.Get("HX-Request") != "true" {
-		stdhttp.Redirect(w, r, "/scenarios/"+id.String(), 303)
+		stdhttp.Redirect(w, r, "/scenarios/"+id.String(), stdhttp.StatusSeeOther)
 		return
 	}
 	a.scenarioResponse(w, r, tenant, 200, result, "")
@@ -197,24 +200,24 @@ func (a *app) deleteScenario(w stdhttp.ResponseWriter, r *stdhttp.Request, tenan
 		a.failure(w, r, err)
 		return
 	}
-	stdhttp.Redirect(w, r, "/scenarios", 303)
+	stdhttp.Redirect(w, r, "/scenarios", stdhttp.StatusSeeOther)
 }
 
 type receiptPage struct {
 	Count int
 	Error string
 	Rows  []importer.RowError
+	CSRF  string
 }
 
 func (a *app) receipts(w stdhttp.ResponseWriter, r *stdhttp.Request, _ store.ID) {
-	a.render(w, r, 200, "receipts", receiptPage{})
+	a.render(w, r, 200, "receipts", receiptPage{CSRF: csrfValue(r)})
 }
 
 func (a *app) upload(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.ID) {
-	r.Body = stdhttp.MaxBytesReader(w, r.Body, importer.MaxBytes+16*1024)
-	invalid := func(message string) { a.render(w, r, 422, "receipts", receiptPage{Error: message}) }
-	reader, err := r.MultipartReader()
-	if err != nil {
+	invalid := func(message string) { a.render(w, r, 422, "receipts", receiptPage{Error: message, CSRF: csrfValue(r)}) }
+	reader := uploadReader(r)
+	if reader == nil {
 		invalid("Choose a CSV file to upload")
 		return
 	}
@@ -225,6 +228,11 @@ func (a *app) upload(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.
 	}
 	rows, issues, err := importer.ParseReceipts(part)
 	if err != nil {
+		var size *stdhttp.MaxBytesError
+		if errors.As(err, &size) {
+			stdhttp.Error(w, "Upload exceeds 256 KB", stdhttp.StatusRequestEntityTooLarge)
+			return
+		}
 		invalid(err.Error())
 		return
 	}
@@ -233,7 +241,7 @@ func (a *app) upload(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.
 		return
 	}
 	if len(issues) > 0 {
-		a.render(w, r, 422, "receipts", receiptPage{Error: "Import rejected. No receipts were saved.", Rows: issues})
+		a.render(w, r, 422, "receipts", receiptPage{Error: "Import rejected. No receipts were saved.", Rows: issues, CSRF: csrfValue(r)})
 		return
 	}
 	tx, err := a.pool.Begin(r.Context())
@@ -254,5 +262,5 @@ func (a *app) upload(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.
 		a.failure(w, r, err)
 		return
 	}
-	a.render(w, r, 200, "receipts", receiptPage{Count: len(rows)})
+	a.render(w, r, 200, "receipts", receiptPage{Count: len(rows), CSRF: csrfValue(r)})
 }

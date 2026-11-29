@@ -55,6 +55,9 @@ func (a summaryTestApp) request(method, path, form string) *httptest.ResponseRec
 		r.AddCookie(a.cookie)
 	}
 	r.Header.Set("HX-Request", "true")
+	if method == "POST" {
+		addCSRF(a.handler, r, a.cookie)
+	}
 	w := httptest.NewRecorder()
 	a.handler.ServeHTTP(w, r)
 	return w
@@ -258,6 +261,7 @@ func TestCanceledSummaryIsReconciled(t *testing.T) {
 	go func() {
 		r := httptest.NewRequest("POST", path, nil).WithContext(ctx)
 		r.AddCookie(app.cookie)
+		addCSRF(app.handler, r, app.cookie)
 		w := httptest.NewRecorder()
 		app.handler.ServeHTTP(w, r)
 		done <- w

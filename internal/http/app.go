@@ -45,6 +45,8 @@ type app struct {
 	development bool
 	narrator    llm.Service
 	budget      *store.NarrativeBudget
+	ops         opsConfig
+	metrics     *metrics
 }
 
 type requestIDKey struct{}
@@ -65,7 +67,11 @@ func New(pool *pgxpool.Pool, logger *slog.Logger) (stdhttp.Handler, error) {
 }
 
 func newApp(pool *pgxpool.Pool, logger *slog.Logger, environment, secret string, narrator llm.Service) (stdhttp.Handler, error) {
-	a := &app{pool: pool, store: store.New(pool), logger: logger, narrator: narrator, budget: store.NewNarrativeBudget(pool), development: environment == "development"}
+	ops, err := opsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	a := &app{ops: ops, metrics: newMetrics(), pool: pool, store: store.New(pool), logger: logger, narrator: narrator, budget: store.NewNarrativeBudget(pool), development: environment == "development"}
 	switch {
 	case secret == "" && a.development:
 		if _, err := rand.Read(a.sessionKey[:]); err != nil {
@@ -96,6 +102,7 @@ func newApp(pool *pgxpool.Pool, logger *slog.Logger, environment, secret string,
 	mux.Handle("GET /static/", stdhttp.StripPrefix("/static/", stdhttp.FileServerFS(static)))
 	mux.HandleFunc("GET /{$}", a.landing)
 	mux.HandleFunc("GET /healthz", a.health)
+	mux.HandleFunc("GET /metrics", a.serveMetrics)
 	mux.HandleFunc("POST /demo", a.enterDemo)
 	mux.HandleFunc("GET /dashboard", a.withTenant(a.dashboard))
 	mux.HandleFunc("GET /scenarios", a.withTenant(a.scenarios))
@@ -128,9 +135,10 @@ func (w *response) Write(p []byte) (int, error) {
 
 func (a *app) middleware(next *stdhttp.ServeMux) stdhttp.Handler {
 	return stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		a.securityHeaders(w)
 		id, err := newID()
 		if err != nil {
-			stdhttp.Error(w, "Request unavailable", 500)
+			stdhttp.Error(w, "Request unavailable", stdhttp.StatusInternalServerError)
 			return
 		}
 		start := time.Now()
@@ -143,20 +151,27 @@ func (a *app) middleware(next *stdhttp.ServeMux) stdhttp.Handler {
 		defer cancel()
 		ctx = context.WithValue(ctx, requestIDKey{}, id.String())
 		w.Header().Set("X-Request-ID", id.String())
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
-
 		r = r.WithContext(ctx)
 		res := &response{ResponseWriter: w}
 		site := r.Header.Get("Sec-Fetch-Site")
 		if r.Method == stdhttp.MethodPost && (site == "cross-site" || site == "same-site") {
 			stdhttp.Error(res, "Cross-origin requests are forbidden", stdhttp.StatusForbidden)
-		} else {
-			next.ServeHTTP(res, r)
+		} else if verified, ok := a.csrf(res, r, pattern); ok {
+			next.ServeHTTP(res, verified)
 		}
-		a.logger.Info("http request", "request_id", id.String(), "method", r.Method,
-			"route", pattern, "status", res.status, "duration", time.Since(start))
+		a.metrics.request(pattern, start)
+		a.logger.Info("http request", "request_id", id.String(), "method", loggedMethod(r.Method),
+			"route", metricRoute(pattern), "status", res.status, "duration", time.Since(start))
 	})
+}
+
+func loggedMethod(method string) string {
+	switch method {
+	case stdhttp.MethodGet, stdhttp.MethodHead, stdhttp.MethodPost, stdhttp.MethodOptions:
+		return method
+	default:
+		return "other"
+	}
 }
 
 func newID() (store.ID, error) {
@@ -181,21 +196,21 @@ type tenantHandler func(stdhttp.ResponseWriter, *stdhttp.Request, store.ID)
 func (a *app) withTenant(next tenantHandler) stdhttp.HandlerFunc {
 	return func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		cookie, err := r.Cookie(sessionName)
+		cookie, err := r.Cookie(a.cookieName(sessionName))
 		if err != nil {
-			stdhttp.Redirect(w, r, "/", 303)
+			stdhttp.Redirect(w, r, "/", stdhttp.StatusSeeOther)
 			return
 		}
 		value, signature, _ := strings.Cut(cookie.Value, ".")
 		proof, err := hex.DecodeString(signature)
 		var tenant store.ID
 		if err != nil || !hmac.Equal(proof, a.sign(value)) || tenant.Scan(value) != nil || !tenant.Valid {
-			stdhttp.Redirect(w, r, "/", 303)
+			stdhttp.Redirect(w, r, "/", stdhttp.StatusSeeOther)
 			return
 		}
 		record, err := a.store.GetTenant(r.Context(), tenant)
 		if errors.Is(err, store.ErrNotFound) {
-			stdhttp.Redirect(w, r, "/", 303)
+			stdhttp.Redirect(w, r, "/", stdhttp.StatusSeeOther)
 			return
 		}
 		if err != nil {
@@ -203,16 +218,11 @@ func (a *app) withTenant(next tenantHandler) stdhttp.HandlerFunc {
 			return
 		}
 		if record.ExpiresAt == nil {
-			stdhttp.Redirect(w, r, "/", 303)
+			stdhttp.Redirect(w, r, "/", stdhttp.StatusSeeOther)
 			return
 		}
-		now := time.Now()
-		if !record.ExpiresAt.After(now) {
-			if _, err := a.store.CleanupExpiredTenants(r.Context(), tenant, now); err != nil {
-				a.failure(w, r, err)
-				return
-			}
-			stdhttp.Redirect(w, r, "/", 303)
+		if !record.ExpiresAt.After(time.Now()) {
+			stdhttp.Redirect(w, r, "/", stdhttp.StatusSeeOther)
 			return
 		}
 		next(w, r, tenant)
@@ -220,7 +230,12 @@ func (a *app) withTenant(next tenantHandler) stdhttp.HandlerFunc {
 }
 
 func (a *app) landing(w stdhttp.ResponseWriter, r *stdhttp.Request) {
-	a.render(w, r, 200, "landing", nil)
+	a.render(w, r, 200, "landing", landingPage{CSRF: csrfValue(r)})
+}
+
+type landingPage struct {
+	CSRF    string
+	Limited bool
 }
 
 func (a *app) enterDemo(w stdhttp.ResponseWriter, r *stdhttp.Request) {
@@ -230,21 +245,27 @@ func (a *app) enterDemo(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		return
 	}
 	expiry := time.Now().Add(demoLifetime)
-	if err = demo.Seed(r.Context(), a.pool, tenant, &expiry); err != nil {
+	ipKey := hex.EncodeToString(a.sign("demo-ip:" + a.ops.clientIP(r)))
+	err = demo.Enter(r.Context(), a.pool, tenant, expiry, ipKey, a.ops.demoPerHour, a.ops.demoPerDay)
+	if errors.Is(err, store.ErrDemoLimit) {
+		a.render(w, r, 429, "landing", landingPage{CSRF: csrfValue(r), Limited: true})
+		return
+	}
+	if err != nil {
 		a.failure(w, r, err)
 		return
 	}
 	value := tenant.String()
-	stdhttp.SetCookie(w, &stdhttp.Cookie{Name: sessionName, Value: value + "." + hex.EncodeToString(a.sign(value)),
+	stdhttp.SetCookie(w, &stdhttp.Cookie{Name: a.cookieName(sessionName), Value: value + "." + hex.EncodeToString(a.sign(value)),
 		Path: "/", HttpOnly: true, Secure: !a.development || r.TLS != nil, SameSite: stdhttp.SameSiteLaxMode, Expires: expiry, MaxAge: int(demoLifetime / time.Second)})
-	stdhttp.Redirect(w, r, "/dashboard", 303)
+	stdhttp.Redirect(w, r, "/dashboard", stdhttp.StatusSeeOther)
 }
 
 func (a *app) health(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := a.pool.Ping(ctx); err != nil {
-		stdhttp.Error(w, "database unavailable", 503)
+		stdhttp.Error(w, "Service unavailable", stdhttp.StatusServiceUnavailable)
 		return
 	}
 	fmt.Fprintln(w, "ok")
@@ -300,7 +321,9 @@ func (a *app) dashboard(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant sto
 		a.failure(w, r, err)
 		return
 	}
+	start := time.Now()
 	result, err := forecast.Simulate(in)
+	a.metrics.forecastRun(start)
 	if err != nil {
 		a.failure(w, r, err)
 		return

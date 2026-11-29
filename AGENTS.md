@@ -13,14 +13,16 @@
 
 ## Status
 
-Milestones 1 through 4 complete. The Go module, server health check, money arithmetic,
+Milestones 1 through 5 complete. The Go module, server health check, money arithmetic,
 PostgreSQL migrations, tenant-scoped CRUD, TTL cleanup, and deterministic
 synthetic demo seed are implemented. The deterministic 13-week forecast engine,
 tenant-scoped input loader, and recurring bill schedules are implemented.
 The web demo supports scenario comparison, saved scenarios, and atomic CSV
 imports of synthetic uncertain receipts. Optional AI forecast summaries are
 validated in Go, cached against snapshot facts, and bounded by PostgreSQL
-rate and spend limits. A standard summary is always available.
+rate and spend limits. A standard summary is always available. Container and
+Render deployment files, CSRF protection, admission limits, expiry cleanup,
+metrics, CI, and operating documentation are included.
 
 ## Local development
 

@@ -1,4 +1,4 @@
-.PHONY: test lint migrate seed
+.PHONY: test lint migrate seed seed-reset
 
 test:
 	go test -race ./...
@@ -11,3 +11,6 @@ migrate:
 
 seed:
 	go run ./cmd/seed
+
+seed-reset:
+	go run ./cmd/seed --reset $(ARGS)

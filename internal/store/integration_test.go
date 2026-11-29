@@ -103,7 +103,9 @@ func TestPostgresIntegration(t *testing.T) {
 		assertIsolation(t, ctx, tenantA, tenantB, invoice, invoiceValue, r.GetInvoice, r.ListInvoices, r.UpdateInvoice, r.DeleteInvoice)
 		assertIsolation(t, ctx, tenantA, tenantB, bill, billValue, r.GetBill, r.ListBills, r.UpdateBill, r.DeleteBill)
 		assertIsolation(t, ctx, tenantA, tenantB, receipt, receiptValue, r.GetReceipt, r.ListReceipts, r.UpdateReceipt, r.DeleteReceipt)
-		assertIsolation(t, ctx, tenantA, tenantB, scenario, scenarioValue, r.GetScenario, r.ListScenarios, r.UpdateScenario, r.DeleteScenario)
+		t.Run("tenant cannot read another tenant scenario", func(t *testing.T) {
+			assertIsolation(t, ctx, tenantA, tenantB, scenario, scenarioValue, r.GetScenario, r.ListScenarios, r.UpdateScenario, r.DeleteScenario)
+		})
 		require.Error(t, r.CreateCustomer(ctx, tenantA, customer, customerValue), "cross-tenant foreign key")
 	})
 
