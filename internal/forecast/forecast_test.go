@@ -24,8 +24,9 @@ func stochasticFixture() Input {
 	return input
 }
 
-func TestSeedAndCorrelation(t *testing.T) {
+func TestSeedDeterminism(t *testing.T) {
 	input := stochasticFixture()
+	input.Config.Iterations = 31
 	first, err := Simulate(input)
 	require.NoError(t, err)
 	second, err := Simulate(input)
@@ -40,16 +41,35 @@ func TestSeedAndCorrelation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, first.Weeks, changed.Weeks, "seed must change balances, not just metadata")
 
-	for _, rho := range []float64{0, 0.95} {
+}
+
+func TestCorrelationWidensBand(t *testing.T) {
+	input := stochasticFixture()
+	defaultResult, err := Simulate(input)
+	require.NoError(t, err)
+
+	var bands []money.Pence
+	for _, rho := range []float64{0, 0.5, 1} {
 		input.Config.Correlation = &rho
 		result, err := Simulate(input)
 		require.NoError(t, err)
-		if rho == 0 {
-			first = result
-		} else {
-			require.Greater(t, result.Weeks[0].P90-result.Weeks[0].P10, first.Weeks[0].P90-first.Weeks[0].P10)
+		week := result.Weeks[0]
+		bands = append(bands, week.P90-week.P10)
+		switch rho {
+		case 0.5:
+			require.Equal(t, defaultResult, result)
+			// Equal normal weights make the conditional early-payment
+			// probability uniform, so the count is uniform from 0 to 24.
+			// Allow one invoice of Monte Carlo error at each percentile.
+			require.InDelta(t, 200_000, int64(week.P10), 100_000)
+			require.InDelta(t, 2_200_000, int64(week.P90), 100_000)
+		case 1:
+			require.Zero(t, week.P10)
+			require.Equal(t, money.Pence(2_400_000), week.P90)
 		}
 	}
+	require.Less(t, bands[0], bands[1])
+	require.Less(t, bands[1], bands[2])
 }
 
 func TestPercentileOrdering(t *testing.T) {

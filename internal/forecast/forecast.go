@@ -2,8 +2,9 @@
 //
 // A Gaussian copula couples invoice delays. Each simulation draws one standard
 // normal per customer and one per invoice. The normal CDF of
-// rho*zCustomer + sqrt(1-rho²)*zInvoice selects a quantile of the invoice's
-// blended payment distribution. The latent pairwise correlation is rho².
+// sqrt(rho)*zCustomer + sqrt(1-rho)*zInvoice selects a quantile of the
+// invoice's blended payment distribution. Rho is the pairwise correlation
+// of the latent delay scores for two invoices from the same customer.
 package forecast
 
 import (
@@ -24,7 +25,8 @@ const horizonDays = 7 * Weeks
 type Config struct {
 	Iterations int
 	Seed       uint64
-	// Nil selects 0.6. A pointer lets callers explicitly request zero.
+	// Correlation is the same-customer pairwise Gaussian copula correlation
+	// in [0, 1]. Nil selects 0.5; a pointer lets callers explicitly request zero.
 	Correlation *float64
 	// Nil selects 5. Zero disables shrinkage for customers with history.
 	ShrinkageStrength *float64
@@ -93,7 +95,7 @@ func Simulate(in Input) (Result, error) {
 	if iterations == 0 {
 		iterations = 5000
 	}
-	rho, k := 0.6, 5.0
+	rho, k := 0.5, 5.0
 	if in.Config.Correlation != nil {
 		rho = *in.Config.Correlation
 	}
@@ -138,14 +140,15 @@ func Simulate(in Input) (Result, error) {
 	}
 	rng := rand.New(rand.NewPCG(in.Config.Seed, 0))
 	shared := make([]float64, customers)
-	independentWeight := math.Sqrt(1 - rho*rho)
+	sharedWeight := math.Sqrt(rho)
+	independentWeight := math.Sqrt(1 - rho)
 	for iteration := range iterations {
 		for i := range shared {
 			shared[i] = rng.NormFloat64()
 		}
 		var incoming [Weeks]money.Pence
 		for _, inv := range invoices {
-			z := rho*shared[inv.customer] + independentWeight*rng.NormFloat64()
+			z := sharedWeight*shared[inv.customer] + independentWeight*rng.NormFloat64()
 			q := 0.5 * math.Erfc(-z/math.Sqrt2)
 			i := min(len(inv.outcomes)-1, upperQuantile(inv.outcomes, q))
 			week := inv.outcomes[i].week
