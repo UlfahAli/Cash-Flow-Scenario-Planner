@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light;
+  font: 100%/1.55 system-ui, sans-serif;
+  color: #172e2a;
+  background: #f4f6f2;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header, nav { padding: .8rem max(1rem, calc((100vw - 72rem) / 2)); }
+header { background: #183a32; font-weight: 750; }
+header a { color: white; }
+nav { display: flex; gap: 1.25rem; border-bottom: 1px solid #ccd9d1; }
+a { color: #17665b; text-underline-offset: .2em; }
+main { max-width: 74rem; margin: 2.5rem auto; padding: 0 1rem; }
+.landing { max-width: 48rem; margin-top: 12vh; }
+h1, h2, h3 { line-height: 1.15; }
+h1 { font-size: clamp(2rem, 5vw, 3.3rem); letter-spacing: -.035em; }
+.card { background: white; border: 1px solid #d6dfd7; border-radius: .75rem; margin: 1rem 0; padding: 1.25rem; min-width: 0; }
+.card > :first-child { margin-top: 0; }
+.comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.chart { height: 19rem; position: relative; }
+.chart.compact { height: 13rem; }
+form { display: flex; gap: .8rem; align-items: end; flex-wrap: wrap; }
+label { display: grid; gap: .3rem; }
+label[hidden] { display: none; }
+input, select, button { font: inherit; padding: .55rem .75rem; border: 1px solid #9bad9f; border-radius: .35rem; }
+button { color: white; background: #17665b; border-color: #17665b; cursor: pointer; font-weight: 650; }
+button.secondary { background: white; color: #17665b; }
+.warning, .success { padding: .7rem .9rem; border-radius: .35rem; }
+.warning { background: #faeae5; color: #822d21; }
+.success { background: #e2f1eb; color: #175443; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td, th { padding: .35rem .5rem; text-align: right; border-bottom: 1px solid #e3ebe4; }
+td:first-child, th:first-child { text-align: left; }
+.saved li { display: flex; gap: 1rem; align-items: center; margin-bottom: .5rem; }
+.csv-header { overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid #3151a1; outline-offset: 3px; }
+@media (max-width: 48rem) { .comparison { grid-template-columns: 1fr; } }

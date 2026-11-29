@@ -137,7 +137,7 @@ func TestPostgresIntegration(t *testing.T) {
 		require.True(t, day.Equal(input.AsOf))
 		require.Equal(t, map[string][]int{customer.String(): {14}}, input.PaymentHistory)
 		require.Equal(t, []forecast.Invoice{{CustomerID: customer.String(), IssuedOn: day, DueOn: day, Amount: 105}}, input.OpenInvoices)
-		require.Equal(t, []forecast.Bill{{DueOn: billValue.DueOn, Amount: 210, RepeatMonths: 1}}, input.Bills)
+		require.Equal(t, []forecast.Bill{{ID: bill.String(), DueOn: billValue.DueOn, Amount: 210, RepeatMonths: 1}}, input.Bills)
 		require.Equal(t, []forecast.Receipt{{ExpectedOn: day, Amount: 305, Confidence: "0.55"}}, input.UncertainReceipts)
 	})
 

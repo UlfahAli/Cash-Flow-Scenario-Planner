@@ -51,3 +51,12 @@ func (r *Repository) ListReceipts(ctx context.Context, tenantID ID) ([]Receipt, 
 	return list[Receipt](ctx, r.db, tenantID,
 		"SELECT tenant_id, id, company_id, description, amount_pence, currency, expected_on, status, confidence FROM receipts WHERE tenant_id = $1 ORDER BY id")
 }
+
+// CreateImportedReceipt stores an imported row as uncertain. Use a repository
+// backed by one transaction for the whole file.
+func (r *Repository) CreateImportedReceipt(ctx context.Context, tenantID, companyID ID, sourceID, counterparty string, expectedOn time.Time, amount money.Pence, confidence string) error {
+	return execute(ctx, r.db, tenantID, `
+		INSERT INTO receipts (tenant_id, id, company_id, source_id, description, expected_on, amount_pence, currency, status, confidence)
+		VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6, 'GBP', 'uncertain', $7::text::numeric)`,
+		companyID, sourceID, counterparty, expectedOn, amount, confidence)
+}

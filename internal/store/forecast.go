@@ -21,6 +21,16 @@ func (r *Repository) LoadForecastInput(ctx context.Context, tenantID, companyID 
 		AsOf: company.OpeningBalanceOn, OpeningBalance: company.OpeningBalancePence,
 		PaymentHistory: make(map[string][]int), Config: config,
 	}
+	customers, err := list[Customer](ctx, r.db, tenantID, `
+		SELECT tenant_id, id, company_id, name FROM customers
+		WHERE tenant_id = $1 AND company_id = $2 ORDER BY id`, companyID)
+	if err != nil {
+		return forecast.Input{}, fmt.Errorf("load forecast customers: %w", err)
+	}
+	for _, customer := range customers {
+		input.CustomerIDs = append(input.CustomerIDs, customer.ID.String())
+	}
+
 	invoices, err := list[Invoice](ctx, r.db, tenantID, `
 		SELECT i.tenant_id, i.id, i.customer_id, i.reference, i.amount_pence, i.currency, i.issued_on, i.due_on, i.paid_on
 		FROM invoices i
@@ -50,7 +60,7 @@ func (r *Repository) LoadForecastInput(ctx context.Context, tenantID, companyID 
 	}
 	for _, bill := range bills {
 		input.Bills = append(input.Bills, forecast.Bill{
-			DueOn: bill.DueOn, Amount: bill.AmountPence, RepeatMonths: bill.RepeatMonths,
+			ID: bill.ID.String(), DueOn: bill.DueOn, Amount: bill.AmountPence, RepeatMonths: bill.RepeatMonths,
 		})
 	}
 
