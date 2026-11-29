@@ -96,6 +96,7 @@ func (a *app) compare(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant, comp
 	return &scenarioResult{
 		Title: def.Type.Label(), Baseline: newChart(comparison.Baseline), Scenario: newChart(comparison.Scenario),
 		Differences: comparison.Weekly, Lowest: comparison.LowestP10Change,
+		Summary: a.prepareSummary(r.Context(), tenant, company, in, comparison.Baseline, &comparison, def),
 	}
 }
 

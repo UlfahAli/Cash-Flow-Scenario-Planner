@@ -16,12 +16,14 @@ import (
 	"io/fs"
 	"log/slog"
 	stdhttp "net/http"
+	"os"
 	"strings"
 	"time"
 
 	"cashflow/internal/demo"
 	"cashflow/internal/forecast"
 	"cashflow/internal/forecast/scenario"
+	"cashflow/internal/llm"
 	"cashflow/internal/money"
 	"cashflow/internal/store"
 
@@ -35,19 +37,44 @@ const sessionName = "cashflow_demo"
 const demoLifetime = 24 * time.Hour
 
 type app struct {
-	pool       *pgxpool.Pool
-	store      *store.Repository
-	logger     *slog.Logger
-	templates  *template.Template
-	sessionKey [32]byte
+	pool        *pgxpool.Pool
+	store       *store.Repository
+	logger      *slog.Logger
+	templates   *template.Template
+	sessionKey  [32]byte
+	development bool
+	narrator    llm.Service
+	budget      *store.NarrativeBudget
 }
 
 type requestIDKey struct{}
 
 func New(pool *pgxpool.Pool, logger *slog.Logger) (stdhttp.Handler, error) {
-	a := &app{pool: pool, store: store.New(pool), logger: logger}
-	if _, err := rand.Read(a.sessionKey[:]); err != nil {
-		return nil, err
+	config, err := llm.ConfigFromEnv()
+	var provider llm.Provider
+	if err == nil && config.Enabled {
+		provider, err = llm.NewHTTPProvider(config, nil)
+		if err != nil {
+			provider = nil
+		}
+	}
+	if err != nil {
+		logger.Warn("LLM configuration unavailable", "error", err.Error())
+	}
+	return newApp(pool, logger, os.Getenv("APP_ENV"), os.Getenv("SESSION_SECRET"), llm.Service{Config: config, Provider: provider, Logger: logger})
+}
+
+func newApp(pool *pgxpool.Pool, logger *slog.Logger, environment, secret string, narrator llm.Service) (stdhttp.Handler, error) {
+	a := &app{pool: pool, store: store.New(pool), logger: logger, narrator: narrator, budget: store.NewNarrativeBudget(pool), development: environment == "development"}
+	switch {
+	case secret == "" && a.development:
+		if _, err := rand.Read(a.sessionKey[:]); err != nil {
+			return nil, err
+		}
+	case len(secret) < 32:
+		return nil, errors.New("SESSION_SECRET must contain at least 32 bytes outside development")
+	default:
+		a.sessionKey = sha256.Sum256([]byte(secret))
 	}
 	t, err := template.New("").Funcs(template.FuncMap{
 		"gbp": func(p money.Pence) string {
@@ -76,6 +103,7 @@ func New(pool *pgxpool.Pool, logger *slog.Logger) (stdhttp.Handler, error) {
 	mux.HandleFunc("GET /scenarios/{id}", a.withTenant(a.readScenario))
 	mux.HandleFunc("POST /scenarios/{id}/run", a.withTenant(a.runScenario))
 	mux.HandleFunc("POST /scenarios/{id}/delete", a.withTenant(a.deleteScenario))
+	mux.HandleFunc("POST /summaries/{run}", a.withTenant(a.summary))
 	mux.HandleFunc("GET /receipts", a.withTenant(a.receipts))
 	mux.HandleFunc("POST /receipts", a.withTenant(a.upload))
 	return a.middleware(mux), nil
@@ -106,7 +134,12 @@ func (a *app) middleware(next *stdhttp.ServeMux) stdhttp.Handler {
 			return
 		}
 		start := time.Now()
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		_, pattern := next.Handler(r)
+		timeout := 10 * time.Second
+		if pattern == "POST /summaries/{run}" {
+			timeout = max(timeout, a.narrator.Config.Timeout+3*time.Second)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		ctx = context.WithValue(ctx, requestIDKey{}, id.String())
 		w.Header().Set("X-Request-ID", id.String())
@@ -115,7 +148,6 @@ func (a *app) middleware(next *stdhttp.ServeMux) stdhttp.Handler {
 
 		r = r.WithContext(ctx)
 		res := &response{ResponseWriter: w}
-		_, pattern := next.Handler(r)
 		site := r.Header.Get("Sec-Fetch-Site")
 		if r.Method == stdhttp.MethodPost && (site == "cross-site" || site == "same-site") {
 			stdhttp.Error(res, "Cross-origin requests are forbidden", stdhttp.StatusForbidden)
@@ -204,7 +236,7 @@ func (a *app) enterDemo(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	}
 	value := tenant.String()
 	stdhttp.SetCookie(w, &stdhttp.Cookie{Name: sessionName, Value: value + "." + hex.EncodeToString(a.sign(value)),
-		Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: stdhttp.SameSiteLaxMode, Expires: expiry, MaxAge: int(demoLifetime / time.Second)})
+		Path: "/", HttpOnly: true, Secure: !a.development || r.TLS != nil, SameSite: stdhttp.SameSiteLaxMode, Expires: expiry, MaxAge: int(demoLifetime / time.Second)})
 	stdhttp.Redirect(w, r, "/dashboard", 303)
 }
 
@@ -244,8 +276,9 @@ func (a *app) input(ctx context.Context, tenant, company store.ID) (forecast.Inp
 }
 
 type chart struct {
-	Result forecast.Result
-	Data   string
+	Result  forecast.Result
+	Data    string
+	Summary summaryPanel
 }
 
 func newChart(result forecast.Result) chart {
@@ -258,7 +291,7 @@ func newChart(result forecast.Result) chart {
 		points[i] = point{w.Number, w.P10, w.P50, w.P90, result.Uncertain.Weekly[i]}
 	}
 	data, _ := json.Marshal(points)
-	return chart{result, string(data)}
+	return chart{Result: result, Data: string(data)}
 }
 
 func (a *app) dashboard(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant store.ID) {
@@ -272,7 +305,9 @@ func (a *app) dashboard(w stdhttp.ResponseWriter, r *stdhttp.Request, tenant sto
 		a.failure(w, r, err)
 		return
 	}
-	a.render(w, r, 200, "dashboard", newChart(result))
+	view := newChart(result)
+	view.Summary = a.prepareSummary(r.Context(), tenant, demo.ID(2), in, result, nil, scenario.Definition{})
+	a.render(w, r, 200, "dashboard", view)
 }
 
 type scenarioResult struct {
@@ -280,4 +315,5 @@ type scenarioResult struct {
 	Baseline, Scenario chart
 	Differences        [forecast.Weeks]scenario.Difference
 	Lowest             money.Pence
+	Summary            summaryPanel
 }

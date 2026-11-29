@@ -63,6 +63,8 @@ func testPool(t *testing.T) *pgxpool.Pool {
 }
 
 func TestDemoHandlers(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("LLM_ENABLED", "false")
 	pool := testPool(t)
 	var logs bytes.Buffer
 	handler, err := New(pool, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -131,6 +133,8 @@ func TestDemoHandlers(t *testing.T) {
 		require.Contains(t, w.Body.String(), "data-cash")
 		require.Contains(t, w.Body.String(), "data-receipts")
 		require.Contains(t, w.Body.String(), "No new sales")
+		require.Contains(t, w.Body.String(), "Standard summary (AI summary unavailable)")
+		require.Contains(t, w.Body.String(), "AI summary disabled.")
 		require.Contains(t, w.Body.String(), "P10 stays at or above zero")
 
 		input, err := repo.LoadForecastInput(ctx, tenantA, demo.ID(2), forecast.Config{Seed: demo.ForecastSeed})
