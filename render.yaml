@@ -2,7 +2,7 @@ services:
   - type: web
     name: cash-flow-scenario-planner
     runtime: docker
-    plan: starter
+    plan: free
     region: frankfurt
     healthCheckPath: /healthz
     preDeployCommand: /app/migrate up
@@ -19,7 +19,7 @@ services:
         value: 'false'
 databases:
   - name: cash-flow-scenario-postgres
-    plan: basic-256mb
+    plan: free
     region: frankfurt
     postgresMajorVersion: '17'
     ipAllowList: []
