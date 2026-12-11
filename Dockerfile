@@ -17,4 +17,4 @@ RUN chmod 0555 /app/migrations
 ENV APP_ENV=production PORT=8080
 EXPOSE 8080
 USER 65532:65532
-CMD ["/app/server"]
+CMD ["/bin/sh", "-c", "/app/migrate up && exec /app/server"]
