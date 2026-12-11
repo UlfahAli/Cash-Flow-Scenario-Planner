@@ -5,7 +5,7 @@ services:
     plan: free
     region: frankfurt
     healthCheckPath: /healthz
-    preDeployCommand: /app/migrate up
+    
     envVars:
       - key: DATABASE_URL
         fromDatabase:
